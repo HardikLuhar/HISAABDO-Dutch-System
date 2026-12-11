@@ -187,24 +187,35 @@ export const PaymentVerificationModal: React.FC<PaymentVerificationModalProps> =
               <span className="text-indigo-600 dark:text-indigo-400 font-extrabold">
                 {activeClaim.payerName}
               </span>{' '}
-              bol raha hai ki usne paise de diye!
+              {activeClaim.totalAmount <= 0.01
+                ? 'wants to offset equal cross-group balances!'
+                : 'bol raha hai ki usne paise de diye!'}
             </h2>
             <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1 font-medium">
-              Kya aapko yeh amount mil gaya hai? Check karke confirm karein.
+              {activeClaim.totalAmount <= 0.01
+                ? 'Dono groups ke balances cancel ho kar ₹0 ho jayenge. Confirm karein.'
+                : 'Kya aapko yeh net amount mil gaya hai? Check karke confirm karein.'}
             </p>
           </div>
 
           {/* Amount Box with Payment Method */}
           <div className="p-5 rounded-2xl bg-gradient-to-b from-indigo-50/80 to-emerald-50/60 dark:from-indigo-950/40 dark:to-emerald-950/30 border border-indigo-200/80 dark:border-indigo-800/60 shadow-inner">
             <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 mb-1">
-              Claimed Amount
+              {activeClaim.groupDebts.some(gd => gd.direction === 'RECEIVER_OWES_PAYER')
+                ? 'Net Claimed Amount (After Offsets)'
+                : 'Claimed Amount'}
             </div>
             <div className="text-4xl sm:text-5xl font-black text-slate-900 dark:text-white tracking-tight">
               {formatCurrency(activeClaim.totalAmount, 'INR')}
             </div>
 
             <div className="mt-3 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 shadow-xs border border-slate-200 dark:border-slate-700">
-              {isCash ? (
+              {activeClaim.totalAmount <= 0.01 ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                  <span>Cross-Group Net Offset (₹0 Cash)</span>
+                </>
+              ) : isCash ? (
                 <>
                   <Banknote className="w-4 h-4 text-amber-500" />
                   <span>Claimed via Cash</span>
@@ -227,18 +238,26 @@ export const PaymentVerificationModal: React.FC<PaymentVerificationModalProps> =
               </span>
             </div>
 
-            <div className="bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700/80 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden max-h-36 overflow-y-auto">
-              {activeClaim.groupDebts.map((gd) => (
-                <div key={gd.groupId} className="p-2.5 px-3.5 flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-800 dark:text-slate-200 truncate flex items-center gap-2">
-                    <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
-                    <span className="truncate">{gd.groupName}</span>
-                  </span>
-                  <span className="font-mono font-bold text-emerald-600 dark:text-emerald-400 shrink-0 ml-2">
-                    {formatCurrency(gd.amount, gd.currency || 'INR')}
-                  </span>
-                </div>
-              ))}
+            <div className="bg-slate-50 dark:bg-slate-800/60 rounded-2xl border border-slate-200 dark:border-slate-700/80 divide-y divide-slate-100 dark:divide-slate-800 overflow-hidden max-h-40 overflow-y-auto">
+              {activeClaim.groupDebts.map((gd, idx) => {
+                const isOffset = gd.direction === 'RECEIVER_OWES_PAYER';
+                return (
+                  <div key={`${gd.groupId}_${gd.direction || idx}`} className="p-2.5 px-3.5 flex items-center justify-between text-xs">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200 truncate flex items-center gap-2">
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${isOffset ? 'bg-rose-500' : 'bg-emerald-500'}`}></span>
+                      <span className="truncate">{gd.groupName}</span>
+                      {isOffset && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-rose-500/10 text-rose-600 dark:text-rose-400 font-bold shrink-0">
+                          Offset (You owed)
+                        </span>
+                      )}
+                    </span>
+                    <span className={`font-mono font-bold shrink-0 ml-2 ${isOffset ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                      {isOffset ? '- ' : '+ '}{formatCurrency(gd.amount, gd.currency || 'INR')}
+                    </span>
+                  </div>
+                );
+              })}
             </div>
           </div>
 

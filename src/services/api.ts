@@ -327,9 +327,26 @@ export const api = {
       groupName: string;
       amount: number;
       currency: CurrencyCode;
+      direction?: 'PAYER_OWES_RECEIVER' | 'RECEIVER_OWES_PAYER';
     }>;
   }): Promise<{ claim: any }> {
     return request<{ claim: any }>('/api/settlements/claims', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    });
+  },
+
+  async settleNetAll(data: {
+    payerId: string;
+    groupDebts: Array<{
+      groupId: string;
+      groupName: string;
+      amount: number;
+      currency: CurrencyCode;
+      direction: 'PAYER_OWES_RECEIVER' | 'RECEIVER_OWES_PAYER';
+    }>;
+  }): Promise<{ success: boolean; settledCount: number; netAmount: number }> {
+    return request<{ success: boolean; settledCount: number; netAmount: number }>('/api/settlements/settle-net-all', {
       method: 'POST',
       body: JSON.stringify(data)
     });

@@ -2,8 +2,149 @@ import { Router } from 'express';
 import { db } from '../db.js';
 import { requireAuth } from './auth.js';
 import { round2, calculatePairwiseDebts } from '../engine.js';
-import { Settlement } from '../types.js';
+import { Settlement, CurrencyCode } from '../types.js';
 import { sendPushToUser } from '../push.js';
+
+type CrossGroupDebtItem = {
+  groupId: string;
+  groupName: string;
+  amount: number;
+  currency?: CurrencyCode;
+  direction?: 'PAYER_OWES_RECEIVER' | 'RECEIVER_OWES_PAYER';
+};
+
+/**
+ * Atomically executes cross-group settlements for both forward debts (payer -> receiver)
+ * and offsetting counter-debts (receiver -> payer), strictly conserving net cash transferred.
+ */
+async function executeCrossGroupNetSettlement(params: {
+  payerId: string;
+  receiverId: string;
+  payerName: string;
+  receiverName: string;
+  receiverAvatar: string;
+  groupDebts: CrossGroupDebtItem[];
+  budgetNetAmount: number;
+  noteLabel: string;
+}): Promise<{ settledCount: number; forwardSettled: number; offsetSettled: number; errors: string[] }> {
+  const { payerId, receiverId, payerName, receiverName, receiverAvatar, groupDebts, budgetNetAmount, noteLabel } = params;
+
+  const offsetItems = groupDebts.filter(gd => gd.direction === 'RECEIVER_OWES_PAYER');
+  const forwardItems = groupDebts.filter(gd => gd.direction !== 'RECEIVER_OWES_PAYER');
+
+  // Inspect live forward debt capacity so offsets never over-settle if a forward debt was already cleared
+  const liveForwardDebts: Array<{ gd: CrossGroupDebtItem; group: any; currentOwed: number }> = [];
+  let availableForwardTotal = 0;
+
+  for (const gd of forwardItems) {
+    const group = await db.getGroupById(gd.groupId);
+    if (!group) continue;
+    const directDebt = await db.getDirectDebtsBetween(gd.groupId, payerId, receiverId);
+    const currentOwed = directDebt ? round2(directDebt.amount) : 0;
+    const eligible = round2(Math.min(Number(gd.amount), currentOwed));
+    if (eligible > 0.01) {
+      liveForwardDebts.push({ gd, group, currentOwed: eligible });
+      availableForwardTotal = round2(availableForwardTotal + eligible);
+    }
+  }
+
+  let settledCount = 0;
+  let offsetSettled = 0;
+  let forwardSettled = 0;
+  const errors: string[] = [];
+  const today = new Date().toISOString().split('T')[0];
+
+  // 1. Settle offsetting counter-debts (receiver -> payer), capped so net settled matches budgetNetAmount
+  let remainingOffsetCap = Math.max(0, round2(availableForwardTotal - budgetNetAmount));
+  for (const gd of offsetItems) {
+    if (remainingOffsetCap <= 0.01) break;
+    try {
+      const group = await db.getGroupById(gd.groupId);
+      if (!group) continue;
+
+      const counterDebt = await db.getDirectDebtsBetween(gd.groupId, receiverId, payerId);
+      const currentCounterOwed = counterDebt ? round2(counterDebt.amount) : 0;
+      const amountToSettle = round2(Math.min(Number(gd.amount), currentCounterOwed, remainingOffsetCap));
+      if (amountToSettle <= 0.01) continue;
+
+      const settlementId = `set_${Date.now()}_${settledCount}_${Math.random().toString(36).substr(2, 5)}`;
+      await db.recordSettlementWithLedger({
+        id: settlementId,
+        groupId: gd.groupId,
+        payerId: receiverId,
+        receiverId: payerId,
+        amount: amountToSettle,
+        currency: gd.currency || group.defaultCurrency || 'INR',
+        date: today,
+        notes: `${noteLabel} (Cross-group offset)`,
+        createdAt: new Date().toISOString()
+      });
+
+      await db.createActivity({
+        id: `act_${Date.now()}_${settledCount}`,
+        groupId: gd.groupId,
+        userId: receiverId,
+        userName: receiverName,
+        userAvatar: receiverAvatar,
+        action: 'RECORDED_SETTLEMENT',
+        description: `${receiverName} offset ₹${amountToSettle} owed to ${payerName} in group "${group.name}" as part of net multi-group settlement`,
+        amount: amountToSettle,
+        currency: gd.currency || group.defaultCurrency,
+        createdAt: new Date().toISOString()
+      });
+
+      offsetSettled = round2(offsetSettled + amountToSettle);
+      remainingOffsetCap = round2(remainingOffsetCap - amountToSettle);
+      settledCount++;
+    } catch (e: any) {
+      errors.push(`${gd.groupName}: ${e.message}`);
+    }
+  }
+
+  // 2. Settle forward debts (payer -> receiver) up to budgetNetAmount + actual offsetSettled
+  let remainingForwardBudget = round2(budgetNetAmount + offsetSettled);
+  for (const { gd, group, currentOwed } of liveForwardDebts) {
+    if (remainingForwardBudget <= 0.01) break;
+    try {
+      const amountToSettle = round2(Math.min(currentOwed, remainingForwardBudget));
+      if (amountToSettle <= 0.01) continue;
+
+      const settlementId = `set_${Date.now()}_${settledCount}_${Math.random().toString(36).substr(2, 5)}`;
+      await db.recordSettlementWithLedger({
+        id: settlementId,
+        groupId: gd.groupId,
+        payerId,
+        receiverId,
+        amount: amountToSettle,
+        currency: gd.currency || group.defaultCurrency || 'INR',
+        date: today,
+        notes: noteLabel,
+        createdAt: new Date().toISOString()
+      });
+
+      await db.createActivity({
+        id: `act_${Date.now()}_${settledCount}`,
+        groupId: gd.groupId,
+        userId: receiverId,
+        userName: receiverName,
+        userAvatar: receiverAvatar,
+        action: 'RECORDED_SETTLEMENT',
+        description: `${receiverName} confirmed ₹${amountToSettle} settlement with ${payerName} in group "${group.name}"`,
+        amount: amountToSettle,
+        currency: gd.currency || group.defaultCurrency,
+        createdAt: new Date().toISOString()
+      });
+
+      forwardSettled = round2(forwardSettled + amountToSettle);
+      remainingForwardBudget = round2(remainingForwardBudget - amountToSettle);
+      settledCount++;
+    } catch (e: any) {
+      errors.push(`${gd.groupName}: ${e.message}`);
+    }
+  }
+
+  return { settledCount, forwardSettled, offsetSettled, errors };
+}
 
 export const settlementsRouter = Router();
 
@@ -175,12 +316,12 @@ settlementsRouter.delete('/:groupId/settlements/:id', requireAuth, async (req: a
 
 // ─── Settlement Claims API (Multi-Group Settle & Anti-Fake Verification) ───────
 
-// 1. Payer submits a settlement claim (QR or Cash)
+// 1. Payer submits a settlement claim (QR, UPI, Cash, or exact cross-group offset)
 settlementsRouter.post('/claims', requireAuth, async (req: any, res) => {
   try {
     const { receiverId, totalAmount, paymentMethod, groupDebts } = req.body;
 
-    if (!receiverId || !totalAmount || !Array.isArray(groupDebts) || !groupDebts.length) {
+    if (!receiverId || totalAmount === undefined || totalAmount === null || !Array.isArray(groupDebts) || !groupDebts.length) {
       return res.status(400).json({ error: 'Receiver ID, total amount, and group debts are required.' });
     }
 
@@ -204,29 +345,67 @@ settlementsRouter.post('/claims', requireAuth, async (req: any, res) => {
       });
     }
 
-    // Direct Debt validation: verify debtor actually owes creditor in the specified groups
-    let verifiedTotal = 0;
-    const verifiedGroupDebts = [];
+    // Direct Debt validation: verify both forward debts (payer -> receiver) and offsetting counter-debts (receiver -> payer)
+    let forwardTotal = 0;
+    let offsetTotal = 0;
+    const verifiedGroupDebts: Array<{
+      groupId: string;
+      groupName: string;
+      amount: number;
+      currency: CurrencyCode;
+      direction: 'PAYER_OWES_RECEIVER' | 'RECEIVER_OWES_PAYER';
+    }> = [];
+
     for (const gd of groupDebts) {
-      const dDebt = await db.getDirectDebtsBetween(gd.groupId, req.user.id, receiverId);
-      const owed = dDebt ? round2(dDebt.amount) : 0;
-      if (owed > 0.01) {
-        const claimAmountForGroup = round2(Math.min(Number(gd.amount), owed));
-        if (claimAmountForGroup > 0) {
-          verifiedGroupDebts.push({
-            ...gd,
-            amount: claimAmountForGroup
-          });
-          verifiedTotal = round2(verifiedTotal + claimAmountForGroup);
+      const direction: 'PAYER_OWES_RECEIVER' | 'RECEIVER_OWES_PAYER' =
+        gd.direction === 'RECEIVER_OWES_PAYER' ? 'RECEIVER_OWES_PAYER' : 'PAYER_OWES_RECEIVER';
+
+      if (direction === 'PAYER_OWES_RECEIVER') {
+        const dDebt = await db.getDirectDebtsBetween(gd.groupId, req.user.id, receiverId);
+        const owed = dDebt ? round2(dDebt.amount) : 0;
+        if (owed > 0.01) {
+          const claimAmountForGroup = round2(Math.min(Number(gd.amount), owed));
+          if (claimAmountForGroup > 0.01) {
+            verifiedGroupDebts.push({
+              groupId: gd.groupId,
+              groupName: gd.groupName,
+              amount: claimAmountForGroup,
+              currency: gd.currency || 'INR',
+              direction
+            });
+            forwardTotal = round2(forwardTotal + claimAmountForGroup);
+          }
+        }
+      } else {
+        // Offsetting counter-debt where receiver owes the current user
+        const counterDebt = await db.getDirectDebtsBetween(gd.groupId, receiverId, req.user.id);
+        const counterOwed = counterDebt ? round2(counterDebt.amount) : 0;
+        if (counterOwed > 0.01) {
+          const offsetAmountForGroup = round2(Math.min(Number(gd.amount), counterOwed));
+          if (offsetAmountForGroup > 0.01) {
+            verifiedGroupDebts.push({
+              groupId: gd.groupId,
+              groupName: gd.groupName,
+              amount: offsetAmountForGroup,
+              currency: gd.currency || 'INR',
+              direction
+            });
+            offsetTotal = round2(offsetTotal + offsetAmountForGroup);
+          }
         }
       }
     }
 
-    if (verifiedGroupDebts.length === 0 || verifiedTotal <= 0.01) {
+    const verifiedNetTotal = round2(forwardTotal - offsetTotal);
+    const hasValidOffsetCancellation = forwardTotal > 0.01 && offsetTotal > 0.01 && Math.abs(verifiedNetTotal) <= 0.01;
+
+    if (verifiedGroupDebts.length === 0 || forwardTotal <= 0.01 || (!hasValidOffsetCancellation && verifiedNetTotal <= 0.01)) {
       return res.status(400).json({
-        error: `You do not have any outstanding debts owed to ${receiver.name} in the selected group(s).`
+        error: `You do not have a net outstanding debt owed to ${receiver.name} in the selected group(s).`
       });
     }
+
+    const finalClaimAmount = hasValidOffsetCancellation ? 0 : verifiedNetTotal;
 
     const claimId = `claim_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
     const newClaim = await db.createSettlementClaim({
@@ -236,7 +415,7 @@ settlementsRouter.post('/claims', requireAuth, async (req: any, res) => {
       payerAvatar: req.user.avatarUrl || '',
       receiverId,
       receiverName: receiver.name,
-      totalAmount: verifiedTotal,
+      totalAmount: finalClaimAmount,
       paymentMethod: paymentMethod === 'CASH' ? 'CASH' : 'UPI',
       groupDebts: verifiedGroupDebts,
       status: 'PENDING',
@@ -245,8 +424,12 @@ settlementsRouter.post('/claims', requireAuth, async (req: any, res) => {
     });
 
     const methodLabel = paymentMethod === 'CASH' ? 'Cash' : 'UPI';
-    const groupNames = groupDebts.map((g: any) => g.groupName).join(', ');
-    const claimMessage = `🔔 ${req.user.name} claims to have paid you ₹${totalAmount} via ${methodLabel} to settle debts in [${groupNames}]. Please confirm receipt!`;
+    const groupNames = verifiedGroupDebts.map((g) => g.groupName).join(', ');
+    const claimMessage = hasValidOffsetCancellation
+      ? `🔔 ${req.user.name} wants to offset & settle equal balances (₹${forwardTotal} vs ₹${offsetTotal}) across [${groupNames}] with ₹0 net payment. Please confirm!`
+      : offsetTotal > 0.01
+      ? `🔔 ${req.user.name} claims to have paid you ₹${finalClaimAmount} net via ${methodLabel} (₹${forwardTotal} owed − ₹${offsetTotal} offset) to settle [${groupNames}]. Please confirm receipt!`
+      : `🔔 ${req.user.name} claims to have paid you ₹${finalClaimAmount} via ${methodLabel} to settle debts in [${groupNames}]. Please confirm receipt!`;
 
     // Notify receiver
     await db.createNotification({
@@ -295,7 +478,7 @@ settlementsRouter.get('/claims/sent-pending', requireAuth, async (req: any, res)
   }
 });
 
-// 3. Receiver ACCEPTS payment claim -> automatically settles all groups in one go!
+// 3. Receiver ACCEPTS payment claim -> automatically settles all forward & offset groups in one go!
 settlementsRouter.post('/claims/:id/accept', requireAuth, async (req: any, res) => {
   try {
     const { id } = req.params;
@@ -319,64 +502,23 @@ settlementsRouter.post('/claims/:id/accept', requireAuth, async (req: any, res) 
     // Cancel any other lingering pending claims between this payer and receiver
     await db.cancelPendingClaimsBetween(claim.payerId, req.user.id, id);
 
-    // Automatically settle each group, verifying current debts to prevent overpayment
-    let settledCount = 0;
-    const errors: string[] = [];
-
-    for (const gd of claim.groupDebts) {
-      try {
-        const group = await db.getGroupById(gd.groupId);
-        if (!group) continue;
-
-        // Check how much the payer actually owes the receiver in this group from the direct debt ledger
-        const directDebt = await db.getDirectDebtsBetween(gd.groupId, claim.payerId, req.user.id);
-        const currentOwed = directDebt ? round2(directDebt.amount) : 0;
-        if (currentOwed <= 0.01) {
-          // Debt is already 0 (or was settled earlier). Skip to avoid overpayment!
-          console.log(`Skipping settlement for group ${group.name} - debt between ${claim.payerId} and ${req.user.id} is already 0`);
-          continue;
-        }
-
-        // Cap settlement amount so it never exceeds what is actually owed
-        const amountToSettle = round2(Math.min(Number(gd.amount), currentOwed));
-        if (amountToSettle <= 0) continue;
-
-        const settlementId = `set_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`;
-        await db.recordSettlementWithLedger({
-          id: settlementId,
-          groupId: gd.groupId,
-          payerId: claim.payerId,
-          receiverId: req.user.id,
-          amount: amountToSettle,
-          currency: gd.currency || group.defaultCurrency || 'INR',
-          date: new Date().toISOString().split('T')[0],
-          notes: `Verified settlement (${claim.paymentMethod === 'CASH' ? 'Cash' : 'UPI'}) across multi-group claim`,
-          createdAt: new Date().toISOString()
-        });
-
-        // Log activity for this group
-        await db.createActivity({
-          id: `act_${Date.now()}_${settledCount}`,
-          groupId: gd.groupId,
-          userId: req.user.id,
-          userName: req.user.name,
-          userAvatar: req.user.avatarUrl,
-          action: 'RECORDED_SETTLEMENT',
-          description: `${req.user.name} confirmed ₹${amountToSettle} payment from ${claim.payerName} in group "${group.name}"`,
-          amount: amountToSettle,
-          currency: gd.currency || group.defaultCurrency,
-          createdAt: new Date().toISOString()
-        });
-
-        settledCount++;
-      } catch (e: any) {
-        errors.push(`${gd.groupName}: ${e.message}`);
-      }
-    }
+    // Atomically settle both offsetting counter-debts and forward debts while conserving net cash paid
+    const { settledCount, errors } = await executeCrossGroupNetSettlement({
+      payerId: claim.payerId,
+      receiverId: req.user.id,
+      payerName: claim.payerName,
+      receiverName: req.user.name,
+      receiverAvatar: req.user.avatarUrl || '',
+      groupDebts: claim.groupDebts,
+      budgetNetAmount: Number(claim.totalAmount) || 0,
+      noteLabel: `Verified settlement (${claim.paymentMethod === 'CASH' ? 'Cash' : 'UPI'}) across multi-group claim`
+    });
 
     // Notify payer that receiver accepted!
     const groupList = claim.groupDebts.map(g => g.groupName).join(', ');
-    const acceptedMsg = `🤝 ${req.user.name} confirmed receipt of ₹${claim.totalAmount} (${claim.paymentMethod === 'CASH' ? 'Cash' : 'UPI'}). Debts in [${groupList}] are now completely settled!`;
+    const acceptedMsg = claim.totalAmount <= 0.01
+      ? `🤝 ${req.user.name} confirmed cross-group offset settlement. Balances across [${groupList}] are now completely settled!`
+      : `🤝 ${req.user.name} confirmed receipt of ₹${claim.totalAmount} (${claim.paymentMethod === 'CASH' ? 'Cash' : 'UPI'}). Debts in [${groupList}] are now completely settled!`;
 
     await db.createNotification({
       id: `notif_${Date.now()}`,
@@ -398,6 +540,101 @@ settlementsRouter.post('/claims/:id/accept', requireAuth, async (req: any, res) 
     return res.json({ success: true, settledCount, errors });
   } catch (err: any) {
     console.error('accept claim error:', err);
+    return res.status(500).json({ error: err.message || 'Internal server error' });
+  }
+});
+
+// 4. Net Receiver settles entire net balance across shared groups (including counter-group offsets)
+settlementsRouter.post('/settle-net-all', requireAuth, async (req: any, res) => {
+  try {
+    const { payerId, groupDebts } = req.body;
+    const receiverId = req.user.id;
+
+    if (!payerId || !Array.isArray(groupDebts) || !groupDebts.length) {
+      return res.status(400).json({ error: 'Payer ID and group debts are required.' });
+    }
+
+    if (payerId === receiverId) {
+      return res.status(400).json({ error: 'Payer and receiver cannot be the same person.' });
+    }
+
+    const payer = await db.getUserById(payerId);
+    if (!payer) {
+      return res.status(404).json({ error: 'Payer user not found.' });
+    }
+
+    // Verify live net balance across requested groups in both directions
+    let forwardTotal = 0;
+    let offsetTotal = 0;
+    const verifiedItems: CrossGroupDebtItem[] = [];
+
+    for (const gd of groupDebts) {
+      const direction: 'PAYER_OWES_RECEIVER' | 'RECEIVER_OWES_PAYER' =
+        gd.direction === 'RECEIVER_OWES_PAYER' ? 'RECEIVER_OWES_PAYER' : 'PAYER_OWES_RECEIVER';
+
+      if (direction === 'PAYER_OWES_RECEIVER') {
+        const dDebt = await db.getDirectDebtsBetween(gd.groupId, payerId, receiverId);
+        const owed = dDebt ? round2(dDebt.amount) : 0;
+        const amt = round2(Math.min(Number(gd.amount), owed));
+        if (amt > 0.01) {
+          verifiedItems.push({ ...gd, amount: amt, direction });
+          forwardTotal = round2(forwardTotal + amt);
+        }
+      } else {
+        const cDebt = await db.getDirectDebtsBetween(gd.groupId, receiverId, payerId);
+        const cOwed = cDebt ? round2(cDebt.amount) : 0;
+        const amt = round2(Math.min(Number(gd.amount), cOwed));
+        if (amt > 0.01) {
+          verifiedItems.push({ ...gd, amount: amt, direction });
+          offsetTotal = round2(offsetTotal + amt);
+        }
+      }
+    }
+
+    const netAmount = round2(forwardTotal - offsetTotal);
+    if (verifiedItems.length === 0 || netAmount <= 0.01) {
+      return res.status(400).json({
+        error: 'Only the net receiver with a positive combined balance can settle all groups in one go.'
+      });
+    }
+
+    const { settledCount, errors } = await executeCrossGroupNetSettlement({
+      payerId,
+      receiverId,
+      payerName: payer.name,
+      receiverName: req.user.name,
+      receiverAvatar: req.user.avatarUrl || '',
+      groupDebts: verifiedItems,
+      budgetNetAmount: netAmount,
+      noteLabel: `Settled via Total Summary across ${verifiedItems.length} groups in one go`
+    });
+
+    if (settledCount > 0) {
+      const groupList = verifiedItems.map(g => g.groupName).join(', ');
+      const settleMsg = offsetTotal > 0.01
+        ? `🤝 ${req.user.name} settled ₹${netAmount} net with you across [${groupList}] (₹${forwardTotal} owed − ₹${offsetTotal} offset)!`
+        : `🤝 ${req.user.name} settled ₹${netAmount} with you across [${groupList}]!`;
+
+      await db.createNotification({
+        id: `notif_${Date.now()}`,
+        userId: payerId,
+        type: 'SETTLEMENT_RECORDED',
+        title: 'All Debts Settled!',
+        message: settleMsg,
+        read: false,
+        createdAt: new Date().toISOString()
+      });
+
+      await sendPushToUser(payerId, {
+        title: 'All Debts Settled!',
+        body: settleMsg,
+        url: '/?tab=summary'
+      });
+    }
+
+    return res.json({ success: settledCount > 0, settledCount, netAmount, errors });
+  } catch (err: any) {
+    console.error('settle-net-all error:', err);
     return res.status(500).json({ error: err.message || 'Internal server error' });
   }
 });

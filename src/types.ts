@@ -209,6 +209,7 @@ export interface SettlementClaim {
     groupName: string;
     amount: number;
     currency: CurrencyCode;
+    direction?: 'PAYER_OWES_RECEIVER' | 'RECEIVER_OWES_PAYER';
   }>;
   status: 'PENDING' | 'ACCEPTED' | 'REJECTED' | 'CANCELLED';
   rejectionReason?: string;

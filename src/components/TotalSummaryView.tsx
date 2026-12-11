@@ -381,58 +381,76 @@ export const TotalSummaryView: React.FC<TotalSummaryViewProps> = ({
       return;
     }
 
-    // Find all groups where the other person owes money
-    const payableDebts = contact.groupDebts.filter(d => d.otherOwes > 0);
-    if (!payableDebts.length) {
+    // Collect both forward debts (contact owes user) and offsetting counter-debts (user owes contact)
+    const groupDebtsToSettle: Array<{
+      groupId: string;
+      groupName: string;
+      amount: number;
+      currency: CurrencyCode;
+      direction: 'PAYER_OWES_RECEIVER' | 'RECEIVER_OWES_PAYER';
+    }> = [];
+
+    for (const d of contact.groupDebts) {
+      if (d.otherOwes > 0.01) {
+        groupDebtsToSettle.push({
+          groupId: d.groupId,
+          groupName: d.groupName,
+          amount: d.otherOwes,
+          currency: (d.currency as CurrencyCode) || 'INR',
+          direction: 'PAYER_OWES_RECEIVER'
+        });
+      }
+      if (d.focalOwes > 0.01) {
+        groupDebtsToSettle.push({
+          groupId: d.groupId,
+          groupName: d.groupName,
+          amount: d.focalOwes,
+          currency: (d.currency as CurrencyCode) || 'INR',
+          direction: 'RECEIVER_OWES_PAYER'
+        });
+      }
+    }
+
+    if (!groupDebtsToSettle.length) {
       showToast('No outstanding group balances to settle.', 'info');
       return;
     }
 
     setIsSettlingAll(true);
-    let settledGroups = 0;
-    const errors: string[] = [];
+    try {
+      const res = await api.settleNetAll({
+        payerId: contact.userId,
+        groupDebts: groupDebtsToSettle
+      });
 
-    for (const debt of payableDebts) {
-      try {
-        await api.createSettlement(debt.groupId, {
-          payerId: contact.userId,
-          receiverId: user.id,
-          amount: debt.otherOwes,
-          date: new Date().toISOString().split('T')[0],
-          notes: `Settled via Total Summary across ${payableDebts.length} groups in one go`
-        });
-        settledGroups++;
-      } catch (err: any) {
-        errors.push(`${debt.groupName}: ${err.message || 'Failed'}`);
+      if (res.settledCount > 0) {
+        try {
+          confetti({
+            particleCount: 100,
+            spread: 75,
+            origin: { y: 0.6 }
+          });
+        } catch {
+          // ignore
+        }
+        showToast(
+          `Successfully settled net balance (${formatCurrency(res.netAmount, focalCurrency)}) with ${contact.name} across ${res.settledCount} ${res.settledCount === 1 ? 'group' : 'groups'}! 🎉`,
+          'success'
+        );
+        setSelectedContact(null);
+        await loadAllGroupCalculations();
+        if (onRefreshAll) onRefreshAll();
+      } else {
+        showToast('No remaining balances needed settlement.', 'info');
       }
-    }
-
-    setIsSettlingAll(false);
-
-    if (settledGroups > 0) {
-      try {
-        confetti({
-          particleCount: 100,
-          spread: 75,
-          origin: { y: 0.6 }
-        });
-      } catch {
-        // ignore
-      }
-      showToast(
-        `Successfully settled all debts with ${contact.name} across ${settledGroups} ${settledGroups === 1 ? 'group' : 'groups'} in one go! 🎉`,
-        'success'
-      );
-      setSelectedContact(null);
-      // Reload calculations & dashboard
-      await loadAllGroupCalculations();
-      if (onRefreshAll) onRefreshAll();
-    } else {
-      showToast(`Settlement failed: ${errors.join(', ')}`, 'error');
+    } catch (err: any) {
+      showToast(`Settlement failed: ${err.message || 'Failed'}`, 'error');
+    } finally {
+      setIsSettlingAll(false);
     }
   };
 
-  // Send combined payment claim (UPI or Cash) if focal user is the PAYER
+  // Send combined payment claim (UPI or Cash) including cross-group offsetting counter-debts
   const handleSendPaymentClaim = async (contact: ContactSummary, method: 'UPI' | 'CASH') => {
     if (!user || isSendingNotice) return;
     if (pendingSentReceiverIds.has(contact.userId)) {
@@ -441,15 +459,35 @@ export const TotalSummaryView: React.FC<TotalSummaryViewProps> = ({
     }
     setIsSendingNotice(true);
     try {
-      const debtAmount = Math.abs(contact.netCombined);
-      const debtsToSettle = contact.groupDebts
-        .filter(d => d.focalOwes > 0)
-        .map(d => ({
-          groupId: d.groupId,
-          groupName: d.groupName,
-          amount: d.focalOwes,
-          currency: d.currency
-        }));
+      const debtAmount = Math.max(0, Math.round((Math.abs(contact.netCombined) + Number.EPSILON) * 100) / 100);
+      const debtsToSettle: Array<{
+        groupId: string;
+        groupName: string;
+        amount: number;
+        currency: CurrencyCode;
+        direction: 'PAYER_OWES_RECEIVER' | 'RECEIVER_OWES_PAYER';
+      }> = [];
+
+      for (const d of contact.groupDebts) {
+        if (d.focalOwes > 0.01) {
+          debtsToSettle.push({
+            groupId: d.groupId,
+            groupName: d.groupName,
+            amount: d.focalOwes,
+            currency: (d.currency as CurrencyCode) || 'INR',
+            direction: 'PAYER_OWES_RECEIVER'
+          });
+        }
+        if (d.otherOwes > 0.01) {
+          debtsToSettle.push({
+            groupId: d.groupId,
+            groupName: d.groupName,
+            amount: d.otherOwes,
+            currency: (d.currency as CurrencyCode) || 'INR',
+            direction: 'RECEIVER_OWES_PAYER'
+          });
+        }
+      }
 
       if (!debtsToSettle.length) {
         showToast('No outstanding debts found to settle.', 'info');
@@ -466,7 +504,9 @@ export const TotalSummaryView: React.FC<TotalSummaryViewProps> = ({
       setPendingSentReceiverIds(prev => new Set(prev).add(contact.userId));
 
       showToast(
-        `Payment claim of ${formatCurrency(debtAmount, 'INR')} (${method === 'CASH' ? 'Cash' : 'UPI'}) sent to ${contact.name}! They will get an instant verification pop-up to settle all groups.`,
+        debtAmount <= 0.01
+          ? `Cross-group offset request sent to ${contact.name}! Once confirmed, all shared groups will settle to ₹0.`
+          : `Payment claim of ${formatCurrency(debtAmount, 'INR')} (${method === 'CASH' ? 'Cash' : 'UPI'}) sent to ${contact.name}! Both owed and offset groups will settle on confirmation.`,
         'success'
       );
       setSelectedContact(null);
@@ -1012,7 +1052,9 @@ export const TotalSummaryView: React.FC<TotalSummaryViewProps> = ({
                           Confirm & Settle All in One Go
                         </h5>
                         <p className="text-[11px] text-emerald-800 dark:text-emerald-300 mt-0.5">
-                          Since you are the receiver, tapping below will record verified settlements for each of the {selectedContact.groupDebts.length} groups in one atomic flow, notifying {selectedContact.name} with zero clashes!
+                          {selectedContact.totalFocalOwes > 0.01
+                            ? `Settling ${formatCurrency(selectedContact.netCombined, focalCurrency)} net (${formatCurrency(selectedContact.totalOtherOwes, focalCurrency)} owed to you − ${formatCurrency(selectedContact.totalFocalOwes, focalCurrency)} you owe) will clear all ${selectedContact.groupDebts.length} groups simultaneously!`
+                            : `Since you are the receiver, tapping below will record verified settlements for each of the ${selectedContact.groupDebts.length} groups in one atomic flow, notifying ${selectedContact.name} with zero clashes!`}
                         </p>
                       </div>
                     </div>
@@ -1228,6 +1270,49 @@ export const TotalSummaryView: React.FC<TotalSummaryViewProps> = ({
                     )}
                   </div>
                 )}
+
+                {/* CASE C: Equal Cross-Group Offsets (Net is ₹0, but opposing group balances exist) */}
+                {Math.abs(selectedContact.netCombined) <= 0.01 &&
+                  (selectedContact.totalFocalOwes > 0.01 || selectedContact.totalOtherOwes > 0.01) &&
+                  focalUserId === user?.id && (
+                    <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800/60 space-y-3">
+                      <div className="flex items-start gap-2.5">
+                        <ShieldCheck className="w-5 h-5 text-indigo-600 dark:text-indigo-400 flex-shrink-0 mt-0.5" />
+                        <div>
+                          <h5 className="text-xs font-bold text-indigo-950 dark:text-indigo-200">
+                            Net Balance is {formatCurrency(0, focalCurrency)} — Offset All Groups
+                          </h5>
+                          <p className="text-[11px] text-indigo-800 dark:text-indigo-300 mt-0.5">
+                            You owe {formatCurrency(selectedContact.totalFocalOwes, focalCurrency)} and {selectedContact.name} owes you {formatCurrency(selectedContact.totalOtherOwes, focalCurrency)}. Send a ₹0 offset request to clear both groups cleanly!
+                          </p>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleSendPaymentClaim(selectedContact, 'CASH')}
+                        disabled={isSendingNotice || pendingSentReceiverIds.has(selectedContact.userId)}
+                        className="w-full py-3 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white font-bold text-xs sm:text-sm shadow-md shadow-indigo-600/30 flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+                      >
+                        {isSendingNotice ? (
+                          <>
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                            <span>Sending offset request...</span>
+                          </>
+                        ) : pendingSentReceiverIds.has(selectedContact.userId) ? (
+                          <>
+                            <Clock className="w-4 h-4 animate-spin" />
+                            <span>Offset Pending — Waiting for {selectedContact.name}</span>
+                          </>
+                        ) : (
+                          <>
+                            <CheckCircle2 className="w-4 h-4" />
+                            <span>Offset &amp; Settle All Groups (₹0 Net)</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  )}
               </div>
             </div>
 

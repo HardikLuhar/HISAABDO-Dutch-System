@@ -18,6 +18,7 @@ import { UserProfileModal } from './components/UserProfileModal';
 import { AuthModal } from './components/AuthModal';
 import { SecurityQuestionsSetupModal } from './components/SecurityQuestionsSetupModal';
 import { AuthView } from './components/AuthView';
+import { HomePage } from './components/HomePage';
 import { GroupPortalModal } from './components/GroupPortalModal';
 import { GunReminderOverlay } from './components/GunReminderOverlay';
 import { BalanceDetailModal, BalanceViewType } from './components/BalanceDetailModal';
@@ -50,6 +51,8 @@ function setUrlParams(updates: Record<string, string | null>) {
 function HisaabdoMain() {
   const { user, isLoading: authLoading } = useAuth();
   const { showToast } = useNotification();
+  const [publicPage, setPublicPage] = useState<'home' | 'auth'>('home');
+  const [authInitialMode, setAuthInitialMode] = useState<'login' | 'register'>('register');
 
   // Determine if current user is site admin (Hardik)
   const isHardik = Boolean(
@@ -513,17 +516,43 @@ function HisaabdoMain() {
   }
 
   if (!user) {
+    const goToAuth = (mode: 'login' | 'register') => {
+      setAuthInitialMode(mode);
+      setPublicPage('auth');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
     return (
       <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col font-sans antialiased selection:bg-emerald-500 selection:text-white transition-colors">
         <Navbar
-          onOpenAddExpense={() => setIsAuthOpen(true)}
-          onOpenCreateGroup={() => setIsAuthOpen(true)}
-          onOpenProfile={() => setIsAuthOpen(true)}
-          onOpenAuth={() => setIsAuthOpen(true)}
-          onNavigateHome={() => setSelectedGroupId(null)}
+          onOpenAddExpense={() => goToAuth('register')}
+          onOpenCreateGroup={() => goToAuth('register')}
+          onOpenProfile={() => goToAuth('login')}
+          onOpenAuth={() => goToAuth('register')}
+          onOpenLogin={() => goToAuth('login')}
+          onOpenRegister={() => goToAuth('register')}
+          isShowingAuth={publicPage === 'auth'}
+          onNavigateHome={() => {
+            setSelectedGroupId(null);
+            setPublicPage('home');
+            window.scrollTo({ top: 0, behavior: 'smooth' });
+          }}
         />
         <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8">
-          <AuthView />
+          {publicPage === 'home' ? (
+            <HomePage
+              onGoToLogin={() => goToAuth('login')}
+              onGoToRegister={() => goToAuth('register')}
+            />
+          ) : (
+            <AuthView
+              initialMode={authInitialMode}
+              onBackToHome={() => {
+                setPublicPage('home');
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+          )}
         </main>
         <AuthModal
           isOpen={isAuthOpen}

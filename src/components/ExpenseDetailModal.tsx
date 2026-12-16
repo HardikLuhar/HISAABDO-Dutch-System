@@ -131,23 +131,64 @@ export const ExpenseDetailModal: React.FC<ExpenseDetailModalProps> = ({
             </div>
           )}
 
-          {/* Receipt preview thumbnail */}
-          {expense.receiptUrl && (
-            <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-3 bg-slate-50 dark:bg-slate-800/60">
-              <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
+          {/* Receipt preview thumbnail & AI breakdown */}
+          {(expense.receiptUrl || expense.receiptData) && (
+            <div className="border border-slate-200 dark:border-slate-700 rounded-xl p-3 bg-slate-50 dark:bg-slate-800/60 space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-300">
                 <span className="flex items-center gap-1.5">
                   <Receipt className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                  <span>Receipt Attachment</span>
+                  <span>
+                    {expense.receiptData?.merchant
+                      ? `Receipt: ${expense.receiptData.merchant}`
+                      : 'Receipt Attachment'}
+                  </span>
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setShowReceiptImage(!showReceiptImage)}
-                  className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 text-xs underline cursor-pointer"
-                >
-                  {showReceiptImage ? 'Hide Image' : 'View Full Image'}
-                </button>
+                {expense.receiptUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setShowReceiptImage(!showReceiptImage)}
+                    className="text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 text-xs underline cursor-pointer"
+                  >
+                    {showReceiptImage ? 'Hide Image' : 'View Full Image'}
+                  </button>
+                )}
               </div>
-              {showReceiptImage && (
+
+              {expense.receiptData && (
+                <div className="text-[11px] bg-white dark:bg-slate-900 rounded-lg border border-slate-200/80 dark:border-slate-700/80 p-2.5 space-y-2">
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 text-slate-600 dark:text-slate-300">
+                    {(expense.receiptData.transactionDate || expense.receiptData.date) && (
+                      <span>Date: <strong>{expense.receiptData.transactionDate || expense.receiptData.date}</strong></span>
+                    )}
+                    {expense.receiptData.subtotal !== null && expense.receiptData.subtotal !== undefined && (
+                      <span>Subtotal: <strong>{expense.receiptData.subtotal} {expense.receiptData.currency || ''}</strong></span>
+                    )}
+                    {expense.receiptData.taxAmount !== null && expense.receiptData.taxAmount !== undefined && (
+                      <span>Tax: <strong>{expense.receiptData.taxAmount} {expense.receiptData.currency || ''}</strong></span>
+                    )}
+                    {(expense.receiptData.totalAmount ?? expense.receiptData.total) !== null &&
+                      (expense.receiptData.totalAmount ?? expense.receiptData.total) !== undefined && (
+                        <span>Receipt Total: <strong>{expense.receiptData.totalAmount ?? expense.receiptData.total} {expense.receiptData.currency || ''}</strong></span>
+                      )}
+                  </div>
+
+                  {expense.receiptData.items && expense.receiptData.items.length > 0 && (
+                    <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800 space-y-1">
+                      <span className="font-bold text-slate-500 dark:text-slate-400 uppercase text-[10px]">Itemized Breakdown</span>
+                      {expense.receiptData.items.map((item, idx) => (
+                        <div key={idx} className="flex items-center justify-between text-slate-700 dark:text-slate-300">
+                          <span className="truncate pr-2">{item.name}</span>
+                          <span className="font-mono shrink-0">
+                            {item.price !== null && item.price !== undefined ? item.price : '—'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {showReceiptImage && expense.receiptUrl && (
                 <img
                   src={expense.receiptUrl}
                   alt="Receipt"

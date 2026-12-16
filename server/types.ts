@@ -58,6 +58,33 @@ export interface ExpenseSplit {
   shares?: number;
 }
 
+export interface ReceiptLineItem {
+  name: string;
+  price: number | null;
+}
+
+export interface ReceiptValidationInfo {
+  isValidReceipt: boolean;
+  mathMatches: boolean | null;
+  mathDifference: number | null;
+  missingFields: string[];
+  warnings: string[];
+}
+
+export interface ReceiptData {
+  merchant?: string | null;
+  transactionDate?: string | null;
+  date?: string | null;
+  subtotal?: number | null;
+  taxAmount?: number | null;
+  totalAmount?: number | null;
+  total?: number | null;
+  currency?: string | null;
+  category?: string | null;
+  items?: ReceiptLineItem[];
+  validation?: ReceiptValidationInfo;
+}
+
 export interface Expense {
   id: string;
   groupId: string;
@@ -68,12 +95,7 @@ export interface Expense {
   date: string;
   notes?: string;
   receiptUrl?: string;
-  receiptData?: {
-    merchant?: string;
-    date?: string;
-    total?: number;
-    items?: Array<{ name: string; price: number }>;
-  };
+  receiptData?: ReceiptData;
   paidBy: ExpensePayer[];
   splitType: SplitType;
   splits: ExpenseSplit[];

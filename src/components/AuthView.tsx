@@ -24,14 +24,25 @@ import {
   RotateCcw
 } from 'lucide-react';
 
-export const AuthView: React.FC = () => {
+interface AuthViewProps {
+  initialMode?: 'login' | 'register';
+  onBackToHome?: () => void;
+}
+
+export const AuthView: React.FC<AuthViewProps> = ({ initialMode, onBackToHome }) => {
   const { login, quickStart } = useAuth();
   const { showToast } = useNotification();
 
   const savedId = typeof window !== 'undefined' ? localStorage.getItem('hisaabdo_last_identifier') || '' : '';
 
-  // Mode: 'login' | 'register' | 'forgot' - Default to login if previously identified, or register
-  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>(savedId ? 'login' : 'register');
+  // Mode: 'login' | 'register' | 'forgot' - Respect initialMode if provided, otherwise default based on savedId
+  const [mode, setMode] = useState<'login' | 'register' | 'forgot'>(initialMode || (savedId ? 'login' : 'register'));
+
+  React.useEffect(() => {
+    if (initialMode) {
+      setMode(initialMode);
+    }
+  }, [initialMode]);
 
   // Login form state
   const [loginIdentifier, setLoginIdentifier] = useState(savedId);
@@ -200,6 +211,18 @@ export const AuthView: React.FC = () => {
 
   return (
     <div className="min-h-[85vh] flex flex-col items-center justify-center py-8 px-4 sm:px-6">
+      {onBackToHome && (
+        <div className="w-full max-w-md mb-4">
+          <button
+            type="button"
+            onClick={onBackToHome}
+            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 dark:text-slate-300 hover:text-emerald-600 dark:hover:text-emerald-400 transition cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back to Home</span>
+          </button>
+        </div>
+      )}
       {/* Brand Header */}
       <div className="flex flex-col items-center text-center max-w-lg mb-8">
         <div className="w-20 h-20 rounded-2xl overflow-hidden ring-2 ring-emerald-500/20 shadow-xl shadow-emerald-500/20 mb-5">

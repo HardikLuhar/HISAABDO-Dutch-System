@@ -16,7 +16,8 @@ import {
   AdminNotice,
   AdminDashboardStats,
   AdminUserListItem,
-  AdminUserDetailResponse
+  AdminUserDetailResponse,
+  ReceiptData
 } from '../types';
 
 const TOKEN_KEY = 'splitwise_auth_token';
@@ -434,9 +435,9 @@ export const api = {
     return res.activities;
   },
 
-  // Receipt OCR scan
-  async scanReceipt(imageBase64: string, mimeType: string = 'image/jpeg'): Promise<{ success: boolean; ocrResult: any }> {
-    return request<{ success: boolean; ocrResult: any }>('/api/receipt/scan', {
+  // Receipt AI scan
+  async scanReceipt(imageBase64: string, mimeType: string = 'image/jpeg'): Promise<{ success: boolean; ocrResult: ReceiptData }> {
+    return request<{ success: boolean; ocrResult: ReceiptData }>('/api/receipt/scan', {
       method: 'POST',
       body: JSON.stringify({ imageBase64, mimeType })
     });

@@ -6,6 +6,9 @@
 
 **Smart, transparent group expenses, deterministic direct debt diversification, cross-group net UPI settlements, and Gemini AI receipt scanning.**
 
+🚀 **Live App:** [https://hisaabdo-dutch-system.vercel.app/](https://hisaabdo-dutch-system.vercel.app/)
+
+[![Live Demo](https://img.shields.io/badge/Live_App-Vercel-059669?style=for-the-badge&logo=vercel&logoColor=white)](https://hisaabdo-dutch-system.vercel.app/)
 [![React](https://img.shields.io/badge/React-19.0-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.8-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![Express](https://img.shields.io/badge/Express-4.21-000000?style=for-the-badge&logo=express&logoColor=white)](https://expressjs.com/)
@@ -209,6 +212,8 @@ Visit [http://localhost:3000](http://localhost:3000). Express API routes and Vit
 ---
 
 ## 🌐 Deploying on Vercel
+
+**Production URL:** [https://hisaabdo-dutch-system.vercel.app/](https://hisaabdo-dutch-system.vercel.app/)
 
 1. Push your code to your GitHub `main` branch.
 2. Connect the repository in [Vercel](https://vercel.com/).
